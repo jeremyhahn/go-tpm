@@ -19,7 +19,6 @@ package credactivation
 import (
 	"crypto"
 	"crypto/aes"
-	"crypto/cipher"
 	"crypto/ecdh"
 	"crypto/ecdsa"
 	"crypto/hmac"
@@ -29,6 +28,7 @@ import (
 	"fmt"
 	"io"
 
+	"github.com/google/go-tpm/internal/cfb"
 	"github.com/google/go-tpm/legacy/tpm2"
 	"github.com/google/go-tpm/tpmutil"
 )
@@ -101,7 +101,7 @@ func generate(aik *tpm2.HashValue, pub crypto.PublicKey, symBlockSize int, secre
 
 	// IV is all null bytes. encIdentity represents the encrypted credential.
 	encIdentity := make([]byte, len(cv))
-	cipher.NewCFBEncrypter(c, make([]byte, len(symmetricKey))).XORKeyStream(encIdentity, cv)
+	cfb.NewEncrypter(c, make([]byte, len(symmetricKey))).XORKeyStream(encIdentity, cv)
 
 	// Generate the integrity HMAC, which is used to protect the integrity of the
 	// encrypted structure.

@@ -3,12 +3,14 @@ package tpm2
 import (
 	"bytes"
 	"crypto/aes"
-	"crypto/cipher"
 	"crypto/hmac"
 	"crypto/rand"
 	"encoding/binary"
+	"errors"
 	"fmt"
 
+	"github.com/google/go-tpm/internal/cfb"
+	"github.com/google/go-tpm/internal/fips140only"
 	"github.com/google/go-tpm/tpm2/transport"
 )
 
@@ -420,6 +422,12 @@ func (s *hmacSession) Init(t transport.TPM) error {
 		}
 		sasCmd.EncryptedSalt = *encSalt
 	}
+	if s.bindHandle != TPMRHNull && len(salt) == 0 {
+		// The session key will be derived from bindAuth alone.
+		if err := checkHMACKey(s.bindAuth); err != nil {
+			return err
+		}
+	}
 	sasRsp, err := sasCmd.Execute(t)
 	if err != nil {
 		return err
@@ -493,9 +501,27 @@ func attrsToBytes(attrs TPMASession) []byte {
 // nonceOlder in a command is the last nonceTPM sent by the TPM for this session.
 // This may be when the session was created, or the last time it was used.
 // nonceOlder in a response is the corresponding nonceCaller sent in the command.
+// ErrHMACKeyTooShort is returned when a session would use an HMAC key
+// shorter than 112 bits while FIPS 140-only mode (GODEBUG=fips140=only) is
+// enforced. This happens with sessions that are neither salted nor bound and
+// whose authorization value is short or empty.
+var ErrHMACKeyTooShort = errors.New("HMAC key shorter than 112 bits is not allowed in FIPS 140-only mode")
+
+// checkHMACKey returns ErrHMACKeyTooShort if key cannot be used as an HMAC
+// (or KDFa) key because FIPS 140-only mode is enforced.
+func checkHMACKey(key []byte) error {
+	if fips140only.Enforced() && len(key) < 112/8 {
+		return ErrHMACKeyTooShort
+	}
+	return nil
+}
+
 func computeHMAC(alg TPMIAlgHash, key, pHash, nonceNewer, nonceOlder, addNonces []byte, attrs TPMASession) ([]byte, error) {
 	ha, err := alg.Hash()
 	if err != nil {
+		return nil, err
+	}
+	if err := checkHMACKey(key); err != nil {
 		return nil, err
 	}
 	mac := hmac.New(ha.New, key)
@@ -625,13 +651,15 @@ func (s *hmacSession) Encrypt(parameter []byte) error {
 	if err != nil {
 		return err
 	}
+	if err := checkHMACKey(sessionValue); err != nil {
+		return err
+	}
 	keyIV := KDFa(ha, sessionValue, "CFB", s.nonceCaller.Buffer, s.nonceTPM.Buffer, keyIVBytes*8)
 	key, err := aes.NewCipher(keyIV[:keyBytes])
 	if err != nil {
 		return err
 	}
-	//nolint:staticcheck // CFB mode is required for the TPM 2.0 specification.
-	stream := cipher.NewCFBEncrypter(key, keyIV[keyBytes:])
+	stream := cfb.NewEncrypter(key, keyIV[keyBytes:])
 	stream.XORKeyStream(parameter, parameter)
 	return nil
 }
@@ -657,13 +685,15 @@ func (s *hmacSession) Decrypt(parameter []byte) error {
 	if err != nil {
 		return err
 	}
+	if err := checkHMACKey(sessionValue); err != nil {
+		return err
+	}
 	keyIV := KDFa(ha, sessionValue, "CFB", s.nonceTPM.Buffer, s.nonceCaller.Buffer, keyIVBytes*8)
 	key, err := aes.NewCipher(keyIV[:keyBytes])
 	if err != nil {
 		return err
 	}
-	//nolint:staticcheck // CFB mode is required for the TPM 2.0 specification.
-	stream := cipher.NewCFBDecrypter(key, keyIV[keyBytes:])
+	stream := cfb.NewDecrypter(key, keyIV[keyBytes:])
 	stream.XORKeyStream(parameter, parameter)
 	return nil
 }
@@ -785,6 +815,12 @@ func (s *policySession) Init(t transport.TPM) error {
 			return err
 		}
 		sasCmd.EncryptedSalt = *encSalt
+	}
+	if s.bindHandle != TPMRHNull && len(salt) == 0 {
+		// The session key will be derived from bindAuth alone.
+		if err := checkHMACKey(s.bindAuth); err != nil {
+			return err
+		}
 	}
 	sasRsp, err := sasCmd.Execute(t)
 	if err != nil {
@@ -948,13 +984,15 @@ func (s *policySession) Encrypt(parameter []byte) error {
 	if err != nil {
 		return err
 	}
+	if err := checkHMACKey(sessionValue); err != nil {
+		return err
+	}
 	keyIV := KDFa(ha, sessionValue, "CFB", s.nonceCaller.Buffer, s.nonceTPM.Buffer, keyIVBytes*8)
 	key, err := aes.NewCipher(keyIV[:keyBytes])
 	if err != nil {
 		return err
 	}
-	//nolint:staticcheck // CFB mode is required for the TPM 2.0 specification.
-	stream := cipher.NewCFBEncrypter(key, keyIV[keyBytes:])
+	stream := cfb.NewEncrypter(key, keyIV[keyBytes:])
 	stream.XORKeyStream(parameter, parameter)
 	return nil
 }
@@ -980,13 +1018,15 @@ func (s *policySession) Decrypt(parameter []byte) error {
 	if err != nil {
 		return err
 	}
+	if err := checkHMACKey(sessionValue); err != nil {
+		return err
+	}
 	keyIV := KDFa(ha, sessionValue, "CFB", s.nonceTPM.Buffer, s.nonceCaller.Buffer, keyIVBytes*8)
 	key, err := aes.NewCipher(keyIV[:keyBytes])
 	if err != nil {
 		return err
 	}
-	//nolint:staticcheck // CFB mode is required for the TPM 2.0 specification.
-	stream := cipher.NewCFBDecrypter(key, keyIV[keyBytes:])
+	stream := cfb.NewDecrypter(key, keyIV[keyBytes:])
 	stream.XORKeyStream(parameter, parameter)
 	return nil
 }
