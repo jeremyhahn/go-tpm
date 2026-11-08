@@ -84,7 +84,8 @@ func TestHMAC(t *testing.T) {
 func TestImportedHMACKey(t *testing.T) {
 	// configurable values
 	data := []byte("input data")
-	keySensitive := []byte("the hmac key")
+	// At least 112 bits, so that crypto/hmac accepts it in FIPS 140-only mode.
+	keySensitive := []byte("the imported hmac key")
 	persistentHandle := TPMHandle(0x81000000)
 
 	// connect to TPM simulator

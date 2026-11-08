@@ -793,8 +793,10 @@ func TestPolicyAuthValue(t *testing.T) {
 	thetpm := testhelper.Open(t)
 	defer thetpm.Close()
 
-	password := []byte("foo")
-	wrongPassword := []byte("bar")
+	// At least 112 bits, so that the unsalted session's HMAC key is allowed
+	// in FIPS 140-only mode.
+	password := []byte("correct horse battery staple")
+	wrongPassword := []byte("incorrect horse battery staple")
 
 	tests := []struct {
 		name              string

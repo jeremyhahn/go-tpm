@@ -130,7 +130,13 @@ func TestReadPublicWithHMACSession(t *testing.T) {
 	}()
 
 	t.Run("ReadPublic with HMAC session", func(t *testing.T) {
-		sess := HMAC(TPMAlgSHA256, 16 /* nonceSize */, AESEncryption(128 /* keySize */, EncryptOut))
+		pub, err := createRsp.OutPublic.Contents()
+		if err != nil {
+			t.Fatalf("%v", err)
+		}
+		// Salt the session, so that it has a session key in FIPS 140-only mode.
+		sess := HMAC(TPMAlgSHA256, 16 /* nonceSize */, AESEncryption(128 /* keySize */, EncryptOut),
+			Salted(createRsp.ObjectHandle, *pub))
 		readPublicCmd := ReadPublic{
 			ObjectHandle: NamedHandle{
 				Handle: createRsp.ObjectHandle,

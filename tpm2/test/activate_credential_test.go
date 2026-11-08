@@ -62,76 +62,113 @@ func TestActivateTPMCredential(t *testing.T) {
 	thetpm := testhelper.Open(t)
 	defer thetpm.Close()
 
-	ekCreate := CreatePrimary{
-		PrimaryHandle: TPMRHEndorsement,
-		InPublic:      New2B(ECCEKTemplate),
-	}
+	for _, tc := range []struct {
+		name       string
+		ekTemplate TPMTPublic
+	}{
+		{"RSA EK", RSAEKTemplate},
+		{"ECC EK", ECCEKTemplate},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ekCreate := CreatePrimary{
+				PrimaryHandle: TPMRHEndorsement,
+				InPublic:      New2B(tc.ekTemplate),
+			}
 
-	ekCreateRsp, err := ekCreate.Execute(thetpm)
-	if err != nil {
-		t.Fatalf("could not generate EK: %v", err)
-	}
-	defer func() {
-		flush := FlushContext{
-			FlushHandle: ekCreateRsp.ObjectHandle,
-		}
-		_, err := flush.Execute(thetpm)
-		if err != nil {
-			t.Fatalf("could not flush EK: %v", err)
-		}
-	}()
+			ekCreateRsp, err := ekCreate.Execute(thetpm)
+			if err != nil {
+				t.Fatalf("could not generate EK: %v", err)
+			}
+			defer func() {
+				flush := FlushContext{
+					FlushHandle: ekCreateRsp.ObjectHandle,
+				}
+				_, err := flush.Execute(thetpm)
+				if err != nil {
+					t.Fatalf("could not flush EK: %v", err)
+				}
+			}()
+			ekPub, err := ekCreateRsp.OutPublic.Contents()
+			if err != nil {
+				t.Fatalf("%v", err)
+			}
 
-	srkCreate := CreatePrimary{
-		PrimaryHandle: TPMRHOwner,
-		InPublic:      New2B(ECCSRKTemplate),
-	}
+			srkCreate := CreatePrimary{
+				PrimaryHandle: TPMRHOwner,
+				InPublic:      New2B(ECCSRKTemplate),
+			}
 
-	srkCreateRsp, err := srkCreate.Execute(thetpm)
-	if err != nil {
-		t.Fatalf("could not generate SRK: %v", err)
-	}
-	defer func() {
-		flush := FlushContext{
-			FlushHandle: srkCreateRsp.ObjectHandle,
-		}
-		_, err := flush.Execute(thetpm)
-		if err != nil {
-			t.Fatalf("could not flush SRK: %v", err)
-		}
-	}()
+			srkCreateRsp, err := srkCreate.Execute(thetpm)
+			if err != nil {
+				t.Fatalf("could not generate SRK: %v", err)
+			}
+			defer func() {
+				flush := FlushContext{
+					FlushHandle: srkCreateRsp.ObjectHandle,
+				}
+				_, err := flush.Execute(thetpm)
+				if err != nil {
+					t.Fatalf("could not flush SRK: %v", err)
+				}
+			}()
 
-	secret := TPM2BDigest{Buffer: []byte("Secrets!!!")}
+			secret := TPM2BDigest{Buffer: []byte("Secrets!!!")}
 
-	mc := MakeCredential{
-		Handle:     ekCreateRsp.ObjectHandle,
-		Credential: secret,
-		ObjectName: srkCreateRsp.Name,
-	}
-	mcRsp, err := mc.Execute(thetpm)
-	if err != nil {
-		t.Fatalf("could not make credential: %v", err)
-	}
+			mc := MakeCredential{
+				Handle:     ekCreateRsp.ObjectHandle,
+				Credential: secret,
+				ObjectName: srkCreateRsp.Name,
+			}
+			mcRsp, err := mc.Execute(thetpm)
+			if err != nil {
+				t.Fatalf("could not make credential: %v", err)
+			}
 
-	ac := ActivateCredential{
-		ActivateHandle: NamedHandle{
-			Handle: srkCreateRsp.ObjectHandle,
-			Name:   srkCreateRsp.Name,
-		},
-		KeyHandle: AuthHandle{
-			Handle: ekCreateRsp.ObjectHandle,
-			Name:   ekCreateRsp.Name,
-			Auth:   Policy(TPMAlgSHA256, 16, ekPolicy),
-		},
-		CredentialBlob: mcRsp.CredentialBlob,
-		Secret:         mcRsp.Secret,
-	}
-	acRsp, err := ac.Execute(thetpm)
-	if err != nil {
-		t.Fatalf("could not activate credential: %v", err)
-	}
+			ekKey, err := ImportEncapsulationKey(ekPub)
+			if err != nil {
+				t.Fatalf("ImportEncapsulationKey() = %v", err)
+			}
+			idObject, encSecret, err := CreateCredential(rand.Reader, ekKey, srkCreateRsp.Name.Buffer, secret.Buffer)
+			if err != nil {
+				t.Fatalf("CreateCredential() = %v", err)
+			}
 
-	if !bytes.Equal(acRsp.CertInfo.Buffer, secret.Buffer) {
-		t.Errorf("want %x got %x", secret.Buffer, acRsp.CertInfo.Buffer)
+			for _, challenge := range []struct {
+				name           string
+				credentialBlob TPM2BIDObject
+				secret         TPM2BEncryptedSecret
+			}{
+				{"MakeCredential", mcRsp.CredentialBlob, mcRsp.Secret},
+				{"CreateCredential", TPM2BIDObject{Buffer: idObject}, TPM2BEncryptedSecret{Buffer: encSecret}},
+			} {
+				t.Run(challenge.name, func(t *testing.T) {
+					ac := ActivateCredential{
+						ActivateHandle: NamedHandle{
+							Handle: srkCreateRsp.ObjectHandle,
+							Name:   srkCreateRsp.Name,
+						},
+						KeyHandle: AuthHandle{
+							Handle: ekCreateRsp.ObjectHandle,
+							Name:   ekCreateRsp.Name,
+							// The EK has no auth value, so salt the session to
+							// give it a key that is long enough in FIPS
+							// 140-only mode.
+							Auth: Policy(TPMAlgSHA256, 16, ekPolicy, Salted(ekCreateRsp.ObjectHandle, *ekPub)),
+						},
+						CredentialBlob: challenge.credentialBlob,
+						Secret:         challenge.secret,
+					}
+					acRsp, err := ac.Execute(thetpm)
+					if err != nil {
+						t.Fatalf("could not activate credential: %v", err)
+					}
+
+					if !bytes.Equal(acRsp.CertInfo.Buffer, secret.Buffer) {
+						t.Errorf("want %x got %x", secret.Buffer, acRsp.CertInfo.Buffer)
+					}
+				})
+			}
+		})
 	}
 }
 

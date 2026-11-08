@@ -93,6 +93,10 @@ func TestDuplicate(t *testing.T) {
 		Handle: srk2CreateResp.ObjectHandle,
 		Name:   srk2CreateResp.Name,
 	}
+	srk2Pub, err := srk2CreateResp.OutPublic.Contents()
+	if err != nil {
+		t.Fatalf("%v", err)
+	}
 
 	t.Log("### Duplicate Object")
 	duplicateResp, err := Duplicate{
@@ -105,7 +109,7 @@ func TestDuplicate(t *testing.T) {
 					Code:          TPMCCDuplicate,
 				}.Execute(tpm)
 				return err
-			})),
+			}), Salted(srk2.Handle, *srk2Pub)),
 		},
 		NewParentHandle: srk2,
 		Symmetric: TPMTSymDef{

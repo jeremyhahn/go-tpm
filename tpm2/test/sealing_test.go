@@ -3,6 +3,7 @@ package tpm2test
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"testing"
 
 	. "github.com/google/go-tpm/tpm2"
@@ -30,7 +31,9 @@ func unsealingTest(t *testing.T, srkTemplate TPMTPublic) {
 
 	// Create the SRK
 	// Put a password on the SRK to test more of the flows.
-	srkAuth := []byte("mySRK")
+	// Make it at least 112 bits long, so that it can be used as an HMAC key
+	// in FIPS 140-only mode.
+	srkAuth := []byte("my SRK password")
 	createSRKCmd := CreatePrimary{
 		PrimaryHandle: TPMRHOwner,
 		InSensitive: TPM2BSensitiveCreate{
@@ -58,8 +61,8 @@ func unsealingTest(t *testing.T, srkTemplate TPMTPublic) {
 	// Create a sealed blob under the SRK
 	data := []byte("secrets")
 	// Include some trailing zeros to exercise the TPM's trimming of them from auth values.
-	auth := []byte("p@ssw0rd\x00\x00")
-	auth2 := []byte("p@ssw0rd")
+	auth := []byte("correct horse battery staple\x00\x00")
+	auth2 := []byte("correct horse battery staple")
 	createBlobCmd := Create{
 		ParentHandle: AuthHandle{
 			Handle: createSRKRsp.ObjectHandle,
@@ -194,6 +197,7 @@ func unsealingTest(t *testing.T, srkTemplate TPMTPublic) {
 	}
 	// Create the blob with a separate decrypt and encrypt session
 	t.Run("CreateDecryptEncryptSeparate", func(t *testing.T) {
+		skipIfFIPS140Only(t, "unsalted session with an empty auth value")
 		createBlobRsp, err = createBlobCmd.Execute(thetpm,
 			HMAC(TPMAlgSHA256, 16, AESEncryption(128, EncryptInOut)))
 		if err != nil {
@@ -203,6 +207,7 @@ func unsealingTest(t *testing.T, srkTemplate TPMTPublic) {
 
 	// Create the blob with a separate decrypt and encrypt session, and another for audit
 	t.Run("CreateDecryptEncryptAuditSeparate", func(t *testing.T) {
+		skipIfFIPS140Only(t, "unsalted session with an empty auth value")
 		createBlobRsp, err = createBlobCmd.Execute(thetpm,
 			HMAC(TPMAlgSHA256, 16, AESEncryption(128, EncryptInOut)),
 			HMAC(TPMAlgSHA256, 16, Audit()))
@@ -213,6 +218,7 @@ func unsealingTest(t *testing.T, srkTemplate TPMTPublic) {
 
 	// Create the blob with a separate decrypt and encrypt session, and another for exclusive audit
 	t.Run("CreateDecryptEncryptAuditExclusiveSeparate", func(t *testing.T) {
+		skipIfFIPS140Only(t, "unsalted session with an empty auth value")
 		createBlobRsp, err = createBlobCmd.Execute(thetpm,
 			HMAC(TPMAlgSHA256, 16, AESEncryption(128, EncryptInOut)),
 			HMAC(TPMAlgSHA256, 16, AuditExclusive()))
@@ -223,6 +229,7 @@ func unsealingTest(t *testing.T, srkTemplate TPMTPublic) {
 
 	// Create the blob with separate decrypt and encrypt sessions.
 	t.Run("CreateDecryptEncrypt2Separate", func(t *testing.T) {
+		skipIfFIPS140Only(t, "unsalted session with an empty auth value")
 		createBlobRsp, err = createBlobCmd.Execute(thetpm,
 			// Get weird with the algorithm and nonce choices. Mix lots of things together.
 			HMAC(TPMAlgSHA1, 20, AESEncryption(128, EncryptIn)),
@@ -236,11 +243,90 @@ func unsealingTest(t *testing.T, srkTemplate TPMTPublic) {
 	// (The TPM spec orders some extra nonces included in the first session in the order
 	// nonceTPM_decrypt, nonceTPM_encrypt, so this exercises that)
 	t.Run("CreateDecryptEncrypt2Separate", func(t *testing.T) {
+		skipIfFIPS140Only(t, "unsalted session with an empty auth value")
 		createBlobRsp, err = createBlobCmd.Execute(thetpm,
 			HMAC(TPMAlgSHA1, 17, AESEncryption(128, EncryptOut)),
 			HMAC(TPMAlgSHA256, 32, AESEncryption(128, EncryptIn)))
 		if err != nil {
 			t.Fatalf("%v", err)
+		}
+	})
+
+	// Create, load and unseal a blob with a separate parameter encryption
+	// session, salted with or bound to the SRK, in each direction and with
+	// each AES key size.
+	t.Run("ParameterEncryption", func(t *testing.T) {
+		srkPub, err := createSRKRsp.OutPublic.Contents()
+		if err != nil {
+			t.Fatalf("%v", err)
+		}
+		for _, keyBits := range []TPMKeyBits{128, 256} {
+			for _, dir := range []struct {
+				name string
+				opt  AuthOption
+			}{
+				{"EncryptIn", AESEncryption(keyBits, EncryptIn)},
+				{"EncryptOut", AESEncryption(keyBits, EncryptOut)},
+				{"EncryptInOut", AESEncryption(keyBits, EncryptInOut)},
+			} {
+				for _, key := range []struct {
+					name string
+					opt  AuthOption
+				}{
+					{"Salted", Salted(createSRKRsp.ObjectHandle, *srkPub)},
+					{"Bound", Bound(createSRKRsp.ObjectHandle, createSRKRsp.Name, srkAuth)},
+				} {
+					t.Run(fmt.Sprintf("AES%d/%s/%s", keyBits, dir.name, key.name), func(t *testing.T) {
+						encSess := HMAC(TPMAlgSHA256, 16, dir.opt, key.opt)
+						srkHandle := AuthHandle{
+							Handle: createSRKRsp.ObjectHandle,
+							Name:   createSRKRsp.Name,
+							Auth:   PasswordAuth(srkAuth),
+						}
+						createCmd := createBlobCmd
+						createCmd.ParentHandle = srkHandle
+						createRsp, err := createCmd.Execute(thetpm, encSess)
+						if err != nil {
+							t.Fatalf("Create: %v", err)
+						}
+						pub, err := createRsp.OutPublic.Contents()
+						if err != nil {
+							t.Fatalf("%v", err)
+						}
+						wantName, err := ObjectName(pub)
+						if err != nil {
+							t.Fatalf("%v", err)
+						}
+
+						loadRsp, err := Load{
+							ParentHandle: srkHandle,
+							InPrivate:    createRsp.OutPrivate,
+							InPublic:     createRsp.OutPublic,
+						}.Execute(thetpm, encSess)
+						if err != nil {
+							t.Fatalf("Load: %v", err)
+						}
+						defer FlushContext{FlushHandle: loadRsp.ObjectHandle}.Execute(thetpm)
+						if !bytes.Equal(loadRsp.Name.Buffer, wantName.Buffer) {
+							t.Errorf("Load: want name %x got %x", wantName.Buffer, loadRsp.Name.Buffer)
+						}
+
+						unsealRsp, err := Unseal{
+							ItemHandle: AuthHandle{
+								Handle: loadRsp.ObjectHandle,
+								Name:   *wantName,
+								Auth:   PasswordAuth(auth),
+							},
+						}.Execute(thetpm)
+						if err != nil {
+							t.Fatalf("Unseal: %v", err)
+						}
+						if !bytes.Equal(unsealRsp.OutData.Buffer, data) {
+							t.Errorf("want %x got %x", data, unsealRsp.OutData.Buffer)
+						}
+					})
+				}
+			}
 		}
 	})
 
@@ -343,6 +429,7 @@ func unsealingTest(t *testing.T, srkTemplate TPMTPublic) {
 
 	// Unseal the blob with a standalone HMAC session, re-using the session.
 	t.Run("WithHMACSession", func(t *testing.T) {
+		skipIfFIPS140Only(t, "SHA-1 HMAC session")
 		sess, cleanup, err := HMACSession(thetpm, TPMAlgSHA1, 20, Auth(auth2))
 		if err != nil {
 			t.Fatalf("%v", err)
@@ -397,6 +484,7 @@ func unsealingTest(t *testing.T, srkTemplate TPMTPublic) {
 	// Unseal the blob with a standalone HMAC session, re-using the session.
 	// Spin up another bound session for encryption.
 	t.Run("WithHMACSessionEncryptSeparate", func(t *testing.T) {
+		skipIfFIPS140Only(t, "SHA-1 HMAC session")
 		sess1, cleanup1, err := HMACSession(thetpm, TPMAlgSHA1, 16, Auth(auth2))
 		if err != nil {
 			t.Fatalf("%v", err)

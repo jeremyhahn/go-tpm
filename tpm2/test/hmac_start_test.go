@@ -12,6 +12,7 @@ import (
 )
 
 func TestHmacStart(t *testing.T) {
+	skipIfFIPS140Only(t, "unsalted session with an empty auth value")
 	thetpm := testhelper.Open(t)
 	defer thetpm.Close()
 

@@ -322,6 +322,9 @@ func ekTest(t *testing.T, ekTemplate TPMTPublic) {
 
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
+			if !c.salted || c.decryptAnotherSession {
+				skipIfFIPS140Only(t, "unsalted session with an empty auth value")
+			}
 			// Create the EK
 			createEKCmd := CreatePrimary{
 				PrimaryHandle: TPMRHEndorsement,

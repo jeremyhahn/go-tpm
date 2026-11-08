@@ -5,6 +5,8 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
+	"math/big"
 	"testing"
 
 	. "github.com/google/go-tpm/tpm2"
@@ -131,6 +133,44 @@ func makeSealedBlob(t *testing.T, nameAlg TPMIAlgHash, obfuscation []byte, conte
 	return &public, Marshal(sensitive)
 }
 
+// makeSigningKey generates an ECDSA P-256 signing key in software, and returns
+// it along with its TPM public area and marshalled sensitive area.
+func makeSigningKey(t *testing.T) (*ecdsa.PrivateKey, *TPMTPublic, []byte) {
+	t.Helper()
+	pk, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("ecdsa.GenerateKey() = %v", err)
+	}
+	public := TPMTPublic{
+		Type:    TPMAlgECC,
+		NameAlg: TPMAlgSHA256,
+		ObjectAttributes: TPMAObject{
+			UserWithAuth: true,
+			SignEncrypt:  true,
+		},
+		Parameters: NewTPMUPublicParms(TPMAlgECC, &TPMSECCParms{
+			CurveID: TPMECCNistP256,
+			Scheme: TPMTECCScheme{
+				Scheme: TPMAlgECDSA,
+				Details: NewTPMUAsymScheme(TPMAlgECDSA, &TPMSSigSchemeECDSA{
+					HashAlg: TPMAlgSHA256,
+				}),
+			},
+		}),
+		Unique: NewTPMUPublicID(TPMAlgECC, &TPMSECCPoint{
+			X: TPM2BECCParameter{Buffer: pk.X.FillBytes(make([]byte, 32))},
+			Y: TPM2BECCParameter{Buffer: pk.Y.FillBytes(make([]byte, 32))},
+		}),
+	}
+	sensitive := TPMTSensitive{
+		SensitiveType: TPMAlgECC,
+		Sensitive: NewTPMUSensitiveComposite(TPMAlgECC, &TPM2BECCParameter{
+			Buffer: pk.D.FillBytes(make([]byte, 32)),
+		}),
+	}
+	return pk, &public, Marshal(sensitive)
+}
+
 // This test checks that Import can import an object created by a remote server using CreateDuplicate.
 func TestSWDuplicateImport(t *testing.T) {
 	tpm := testhelper.Open(t)
@@ -217,6 +257,71 @@ func TestSWDuplicateImport(t *testing.T) {
 
 			if !bytes.Equal(unseal.OutData.Buffer, plaintext) {
 				t.Errorf("Unseal() = %x, want %x", unseal.OutData.Buffer, plaintext)
+			}
+
+			// Duplicate a signing key, and check that the TPM signs with it.
+			pk, signingPub, signingPriv := makeSigningKey(t)
+			signingName, err := ObjectName(signingPub)
+			if err != nil {
+				t.Fatalf("ObjectName() = %v", err)
+			}
+			duplicate, encSecret, err = CreateDuplicate(rand.Reader, key, signingName.Buffer, signingPriv)
+			if err != nil {
+				t.Fatalf("CreateDuplicate() = %v", err)
+			}
+			impo, err = Import{
+				ParentHandle: NamedHandle{
+					Handle: primary.ObjectHandle,
+					Name:   primary.Name,
+				},
+				ObjectPublic: New2B(*signingPub),
+				Duplicate:    TPM2BPrivate{Buffer: duplicate},
+				InSymSeed:    TPM2BEncryptedSecret{Buffer: encSecret},
+			}.Execute(tpm)
+			if err != nil {
+				t.Fatalf("Import() = %v", err)
+			}
+			signingKey, err := Load{
+				ParentHandle: NamedHandle{
+					Handle: primary.ObjectHandle,
+					Name:   primary.Name,
+				},
+				InPublic:  New2B(*signingPub),
+				InPrivate: impo.OutPrivate,
+			}.Execute(tpm)
+			if err != nil {
+				t.Fatalf("Load() = %v", err)
+			}
+			defer FlushContext{FlushHandle: signingKey.ObjectHandle}.Execute(tpm)
+
+			digest := sha256.Sum256([]byte("hello, sign"))
+			sign, err := Sign{
+				KeyHandle: NamedHandle{
+					Handle: signingKey.ObjectHandle,
+					Name:   *signingName,
+				},
+				Digest: TPM2BDigest{Buffer: digest[:]},
+				InScheme: TPMTSigScheme{
+					Scheme: TPMAlgECDSA,
+					Details: NewTPMUSigScheme(TPMAlgECDSA, &TPMSSchemeHash{
+						HashAlg: TPMAlgSHA256,
+					}),
+				},
+				Validation: TPMTTKHashCheck{
+					Tag: TPMSTHashCheck,
+				},
+			}.Execute(tpm)
+			if err != nil {
+				t.Fatalf("Sign() = %v", err)
+			}
+			sig, err := sign.Signature.Signature.ECDSA()
+			if err != nil {
+				t.Fatalf("Signature.ECDSA() = %v", err)
+			}
+			r := new(big.Int).SetBytes(sig.SignatureR.Buffer)
+			s := new(big.Int).SetBytes(sig.SignatureS.Buffer)
+			if !ecdsa.Verify(&pk.PublicKey, digest[:], r, s) {
+				t.Errorf("Sign() returned a signature that does not verify")
 			}
 		})
 	}

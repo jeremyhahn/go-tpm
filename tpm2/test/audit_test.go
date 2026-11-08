@@ -10,6 +10,7 @@ import (
 )
 
 func TestAuditSession(t *testing.T) {
+	skipIfFIPS140Only(t, "unsalted session with an empty auth value")
 	thetpm := testhelper.Open(t)
 	defer thetpm.Close()
 
@@ -190,6 +191,7 @@ func TestAuditSession(t *testing.T) {
 // TestAuditSessionWithCertify tests audit session with a more complex command (Certify)
 // which has two AuthHandles
 func TestAuditSessionWithCertify(t *testing.T) {
+	skipIfFIPS140Only(t, "unsalted session with an empty auth value")
 	thetpm := testhelper.Open(t)
 	defer thetpm.Close()
 
