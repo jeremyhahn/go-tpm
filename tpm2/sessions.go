@@ -491,16 +491,6 @@ func attrsToBytes(attrs TPMASession) []byte {
 	return []byte{res}
 }
 
-// computeHMAC computes an authorization HMAC according to various equations in
-// Part 1.
-// This applies to both commands and responses.
-// The value of key depends on whether the session is bound and/or salted.
-// pHash cpHash for a command, or an rpHash for a response.
-// nonceNewer in a command is the new nonceCaller sent in the command session packet.
-// nonceNewer in a response is the new nonceTPM sent in the response session packet.
-// nonceOlder in a command is the last nonceTPM sent by the TPM for this session.
-// This may be when the session was created, or the last time it was used.
-// nonceOlder in a response is the corresponding nonceCaller sent in the command.
 // ErrHMACKeyTooShort is returned when a session would use an HMAC key
 // shorter than 112 bits while FIPS 140-only mode (GODEBUG=fips140=only) is
 // enforced. This happens with sessions that are neither salted nor bound and
@@ -516,6 +506,16 @@ func checkHMACKey(key []byte) error {
 	return nil
 }
 
+// computeHMAC computes an authorization HMAC according to various equations in
+// Part 1.
+// This applies to both commands and responses.
+// The value of key depends on whether the session is bound and/or salted.
+// pHash cpHash for a command, or an rpHash for a response.
+// nonceNewer in a command is the new nonceCaller sent in the command session packet.
+// nonceNewer in a response is the new nonceTPM sent in the response session packet.
+// nonceOlder in a command is the last nonceTPM sent by the TPM for this session.
+// This may be when the session was created, or the last time it was used.
+// nonceOlder in a response is the corresponding nonceCaller sent in the command.
 func computeHMAC(alg TPMIAlgHash, key, pHash, nonceNewer, nonceOlder, addNonces []byte, attrs TPMASession) ([]byte, error) {
 	ha, err := alg.Hash()
 	if err != nil {
