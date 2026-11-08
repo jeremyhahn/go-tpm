@@ -16,11 +16,14 @@ package credactivation
 
 import (
 	"bytes"
+	"crypto/rand"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/pem"
+	"io"
 	"testing"
 
+	"github.com/google/go-tpm/internal/fips140only"
 	"github.com/google/go-tpm/legacy/tpm2"
 )
 
@@ -88,11 +91,24 @@ func TestCredentialActivation(t *testing.T) {
 			Value: aikDigest,
 		}
 
-		idObject, wrappedCredential, err := generate(aikName, public, 16, secret, zeroReader{})
+		// FIPS 140-only mode only allows crypto/rand.Reader, so there the
+		// result can't be compared with a known answer, only its length.
+		var rnd io.Reader = zeroReader{}
+		if fips140only.Enforced() {
+			rnd = rand.Reader
+		}
+		idObject, wrappedCredential, err := generate(aikName, public, 16, secret, rnd)
 		if err != nil {
 			t.Fatal(err)
 		}
 		activationBlob := append(idObject, wrappedCredential...)
+
+		if fips140only.Enforced() {
+			if len(activationBlob) != len(expected) {
+				t.Errorf("generate(%v, %v, %v) returned %d bytes, want %d", aikName, public, secret, len(activationBlob), len(expected))
+			}
+			continue
+		}
 
 		if !bytes.Equal(expected, activationBlob) {
 			t.Errorf("generate(%v, %v, %v) returned incorrect result", aikName, public, secret)

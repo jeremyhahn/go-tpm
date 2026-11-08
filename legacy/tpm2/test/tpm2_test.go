@@ -1066,6 +1066,9 @@ func TestPCRExtend(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.desc, func(t *testing.T) {
+			if tt.hashAlg == AlgSHA1 {
+				skipIfFIPS140Only(t, "SHA-1")
+			}
 			pcrValue := bytes.Repeat([]byte{0xF}, tt.hashSize)
 			oldPCRValue, err := ReadPCR(rw, pcr, tt.hashAlg)
 			if err != nil {
@@ -2280,6 +2283,7 @@ func TestHierarchyChangeAuth(t *testing.T) {
 }
 
 func TestPolicyPCR(t *testing.T) {
+	skipIfFIPS140Only(t, "SHA-1")
 	rw := openTPM(t)
 	defer rw.Close()
 

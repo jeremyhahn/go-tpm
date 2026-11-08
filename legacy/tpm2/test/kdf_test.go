@@ -22,6 +22,7 @@ import (
 )
 
 func TestKDFa(t *testing.T) {
+	skipIfFIPS140Only(t, "the test vectors use SHA-1 or keys shorter than 112 bits")
 	tcs := []struct {
 		hashAlg  Algorithm
 		key      []byte
@@ -198,6 +199,9 @@ func TestKDFe(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
+			if test.hashAlg == AlgSHA1 {
+				skipIfFIPS140Only(t, "SHA-1")
+			}
 			result, err := KDFe(test.hashAlg, test.z, label, test.partyUInfo, test.partyVInfo, test.bits)
 			if err != nil {
 				t.Fatal(err)
