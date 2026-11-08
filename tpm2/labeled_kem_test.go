@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"testing"
 
+	"github.com/google/go-tpm/internal/fips140only"
 	"github.com/google/go-tpm/tpm2/test/testvectors"
 )
 
@@ -16,6 +17,9 @@ func TestECCLabeledEncapsulation(t *testing.T) {
 			pub, err := Unmarshal[TPMTPublic](testcase.PublicKey)
 			if err != nil {
 				t.Fatalf("Unmarshal() = %v", err)
+			}
+			if fips140only.Enforced() && pub.NameAlg == TPMAlgSHA1 {
+				t.Skip("SHA-1 is not allowed in FIPS 140-only mode")
 			}
 			encapsPub, err := importECCEncapsulationKey(pub)
 			if err != nil {
@@ -41,6 +45,9 @@ func TestECCLabeledEncapsulation(t *testing.T) {
 }
 
 func TestRSALabeledEncapsulation(t *testing.T) {
+	if fips140only.Enforced() {
+		t.Skip("known-answer RSA-OAEP needs a fixed random source, which is not allowed in FIPS 140-only mode")
+	}
 	for _, testcase := range testvectors.RSALabeledEncapsulation(t) {
 		t.Run(testcase.Name, func(t *testing.T) {
 			pub, err := Unmarshal[TPMTPublic](testcase.PublicKey)

@@ -545,7 +545,7 @@ func TestRoundTrip(t *testing.T) {
 				FlushHandle: load.ObjectHandle,
 			}.Execute(tpm)
 
-			pub, priv := duplicateToSoftware(t, tpm, load.ObjectHandle)
+			pub, priv := duplicateToSoftware(t, tpm, load.ObjectHandle, srkCreate)
 			checkSignVerify(t, tpm, NamedHandle{
 				Handle: load.ObjectHandle,
 				Name:   load.Name,
@@ -558,8 +558,13 @@ func TestRoundTrip(t *testing.T) {
 // Note that in practice, one could just use `crypto.PrivateKey.Public()` to
 // derive the public key from the private key. This helper uses the `Pub`
 // routine to validate that function specifically while we test the rest.
-func duplicateToSoftware(t *testing.T, tpm transport.TPM, h TPMHandle) (crypto.PublicKey, crypto.PrivateKey) {
+func duplicateToSoftware(t *testing.T, tpm transport.TPM, h TPMHandle, srk *CreatePrimaryResponse) (crypto.PublicKey, crypto.PrivateKey) {
 	t.Helper()
+
+	srkPub, err := srk.OutPublic.Contents()
+	if err != nil {
+		t.Fatalf("could not unmarshal SRK TPMT_PUBLIC: %v", err)
+	}
 
 	readPublic, err := ReadPublic{
 		ObjectHandle: h,
@@ -582,7 +587,9 @@ func duplicateToSoftware(t *testing.T, tpm transport.TPM, h TPMHandle) (crypto.P
 		ObjectHandle: AuthHandle{
 			Handle: h,
 			Name:   readPublic.Name,
-			Auth:   Policy(TPMAlgSHA256, 16, duplicationPolicy),
+			// Salt the session, so that its HMAC key is long enough for
+			// FIPS 140-only mode.
+			Auth: Policy(TPMAlgSHA256, 16, duplicationPolicy, Salted(srk.ObjectHandle, *srkPub)),
 		},
 		NewParentHandle: TPMRHNull,
 	}.Execute(tpm)

@@ -2,7 +2,10 @@ package tpm2
 
 import (
 	"bytes"
+	"errors"
 	"testing"
+
+	"github.com/google/go-tpm/internal/fips140only"
 )
 
 func TestHMACKeyFromAuthValue(t *testing.T) {
@@ -26,5 +29,23 @@ func TestHMACKeyFromAuthValue(t *testing.T) {
 				t.Errorf("hmacKeyFromAuthValue(%x) = %x, want %x", c.in, got, c.want)
 			}
 		})
+	}
+}
+
+func TestComputeHMACShortKey(t *testing.T) {
+	for _, key := range [][]byte{nil, []byte("p@ssw0rd"), make([]byte, 13)} {
+		_, err := computeHMAC(TPMAlgSHA256, key, []byte("cpHash"), []byte("nonceNewer"), []byte("nonceOlder"), nil, TPMASession{})
+		if fips140only.Enforced() {
+			if !errors.Is(err, ErrHMACKeyTooShort) {
+				t.Errorf("computeHMAC() with a %d-byte key = %v, want %v", len(key), err, ErrHMACKeyTooShort)
+			}
+		} else if err != nil {
+			t.Errorf("computeHMAC() with a %d-byte key = %v", len(key), err)
+		}
+	}
+
+	// 112 bits is long enough in any mode.
+	if _, err := computeHMAC(TPMAlgSHA256, make([]byte, 14), []byte("cpHash"), []byte("nonceNewer"), []byte("nonceOlder"), nil, TPMASession{}); err != nil {
+		t.Errorf("computeHMAC() with a 14-byte key = %v", err)
 	}
 }
